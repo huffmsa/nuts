@@ -64,17 +64,22 @@ def _normalize_step(raw: dict) -> dict:
         raise ValueError(f'wait step {step_id!r} is missing event')
     if kind == 'job' and not raw.get('op'):
         raise ValueError(f'job step {step_id!r} is missing op')
+    on_timeout = raw.get('on_timeout', 'fail')
+    if on_timeout not in ('fail', 'continue'):
+        raise ValueError(f"wait step {step_id!r} has on_timeout {on_timeout!r}, must be 'fail' or 'continue'")
     return {
         'step_id': step_id,
         'op': raw.get('op'),
         'kind': kind,
         'event': raw.get('event'),
         'requires': raw.get('requires'),
+        'params': raw.get('params') or {},
         'priority': raw.get('priority', 'normal'),
         'concurrency_key': raw.get('concurrency_key'),
         'concurrency_limit': raw.get('concurrency_limit', 1),
         'max_attempts': raw.get('max_attempts'),
         'timeout_seconds': raw.get('timeout_seconds'),
+        'on_timeout': on_timeout,
         'wait_deadline': None,
         'dispatch_id': None,
         'status': None,
@@ -106,7 +111,8 @@ def create_instance(
         EntityBusyError is raised.
 
         A wait step may set timeout_seconds; if no signal arrives in time,
-        the step and the instance fail.
+        the step and the instance fail, or with on_timeout='continue' the
+        step completes with the result {'timed_out': True, 'event': ...}.
     '''
     steps = [_normalize_step(s) for s in plan]
     is_valid, error = validate_dag([(s['step_id'], s['requires']) for s in steps])
@@ -313,9 +319,13 @@ def resolve_wait_steps(redis: Redis, instance_id: str) -> Union[dict, None]:
                 step['result'] = json.loads(raw)
                 consumed_events.append(step['event'])
             elif is_waiting and step.get('wait_deadline') is not None and now >= step['wait_deadline']:
-                step['status'] = 'failed'
-                step['error'] = f"timed out waiting for {step['event']}"
-                doc['error'] = f"step {step['step_id']} timed out waiting for {step['event']}"
+                if step.get('on_timeout') == 'continue':
+                    step['status'] = 'completed'
+                    step['result'] = {'timed_out': True, 'event': step['event']}
+                else:
+                    step['status'] = 'failed'
+                    step['error'] = f"timed out waiting for {step['event']}"
+                    doc['error'] = f"step {step['step_id']} timed out waiting for {step['event']}"
             elif is_ready:
                 step['status'] = f'{WAITING_PREFIX}{step["event"]}'
                 if step.get('timeout_seconds') is not None:

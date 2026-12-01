@@ -317,6 +317,8 @@ Each `create_instance` call gets its own plan, built from whatever subset and or
 
 A step's `requires` entries are also how it receives upstream data: a step's `run(**kwargs)` is called with the instance's `params` merged with each step named in its own `requires` list, keyed by that step's `step_id`, holding that step's result.
 
+A step can also carry its own `params`, for arguments only that step needs, such as which item it works on. They are merged over the instance's `params`, and results from `requires` are merged last.
+
 #### Steps That Wait on an External Signal
 
 Give a step `kind: 'wait'` and an `event` name instead of an `op`, and it pauses the instance until something external resolves it:
@@ -330,6 +332,8 @@ signal_instance(redis, instance_id, 'vendor_ack', {'approved': True})
 This works regardless of whether the signal arrives before or after the instance's workflow actually reaches that step -- nothing is lost either way.
 
 Add `timeout_seconds` to a wait step to give up if the signal doesn't arrive in time. The step fails with a "timed out" error, which fails the instance.
+
+To carry on instead, also set `on_timeout: 'continue'`. The step then completes with the result `{'timed_out': True, 'event': ...}`, and the steps after it decide what that means. A signal that arrives after the timeout is ignored.
 
 #### Instances Tied to an Entity
 

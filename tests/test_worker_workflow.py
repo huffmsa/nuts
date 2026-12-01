@@ -327,3 +327,28 @@ def test_worker_without_workflow_directory_still_works(redis):
     assert worker.workflow_templates == []
     assert worker.is_leader
     worker.run()  # must not crash
+
+
+def test_step_params_reach_only_their_step(redis):
+    seen = []
+
+    class RecordMod:
+        class Job(NutsJob):
+            def __init__(self):
+                super().__init__()
+                self.name = 'Record'
+
+            def run(self, **kwargs):
+                seen.append((kwargs['order_id'], kwargs['item'], kwargs.get('first')))
+                self.result = {'item': kwargs['item']}
+                self.success = True
+
+    worker = _worker(redis, [RecordMod])
+    plan = [
+        {'step_id': 'first', 'op': 'Record', 'requires': None, 'params': {'item': 'a'}},
+        {'step_id': 'second', 'op': 'Record', 'requires': ['first'], 'params': {'item': 'b'}},
+    ]
+    inst.create_instance(redis, 'pack', plan, params={'order_id': 7, 'item': 'unset'})
+    _run_until_idle(worker, redis, ticks=10)
+
+    assert seen == [(7, 'a', None), (7, 'b', {'item': 'a'})]

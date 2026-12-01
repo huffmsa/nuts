@@ -368,8 +368,8 @@ class Worker():
             self.logger.error(f'Error advancing instance {instance_id}: {ex}')
 
     def _step_params(self, doc: dict, step: dict) -> dict:
-        '''Instance params plus each prerequisite step's result, keyed by that step's step_id.'''
-        params = dict(doc.get('params') or {})
+        '''Instance params, then the step's own params, then each prerequisite step's result keyed by its step_id.'''
+        params = {**(doc.get('params') or {}), **(step.get('params') or {})}
         for req in (step.get('requires') or []):
             req_step = next((s for s in doc['steps'] if s['step_id'] == req), None)
             if req_step is not None:

@@ -287,6 +287,29 @@ def test_wait_step_times_out(redis):
     assert inst.get_instance_id_for_entity(redis, 'order:9') is None
 
 
+def test_wait_step_can_continue_after_timing_out(redis):
+    seen = []
+    worker = Worker(redis, [make_job('Ship', lambda job, **kw: (seen.append(kw['paid']), setattr(job, 'success', True)))])
+    instance_id = inst.create_instance(redis, 'wf', [
+        {'step_id': 'paid', 'kind': 'wait', 'event': 'payment_received', 'timeout_seconds': 0.1,
+         'on_timeout': 'continue'},
+        {'step_id': 'ship', 'op': 'Ship', 'requires': ['paid']},
+    ], entity_key='order:9')
+    worker.run()
+    time.sleep(0.2)
+    drain(worker, ticks=4)
+
+    assert seen == [{'timed_out': True, 'event': 'payment_received'}]
+    assert inst.get_instance(redis, instance_id)['status'] == 'completed'
+
+
+def test_wait_step_rejects_unknown_on_timeout(redis):
+    with pytest.raises(ValueError):
+        inst.create_instance(redis, 'wf', [
+            {'step_id': 'paid', 'kind': 'wait', 'event': 'payment_received', 'on_timeout': 'retry'},
+        ])
+
+
 def test_cancel_by_dispatch_id(redis):
     ran = []
     worker = Worker(redis, [make_job('Job', lambda job, n, **kw: (ran.append(n), setattr(job, 'success', True)))])
