@@ -196,7 +196,7 @@ def test_concurrency_gated_step_waits_for_a_free_slot(redis):
 
     _run_until_idle(worker, redis, ticks=3)
     assert ran == []
-    assert redis.llen(worker.concurrency.waiting_key('shared')) == 1
+    assert redis.zcard(worker.concurrency.waiting_key('shared')) == 1
     assert next(s for s in inst.get_instance(redis, instance_id)['steps'])['status'] == 'dispatched'
 
     worker.concurrency.release('shared', 'other-holder')

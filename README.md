@@ -161,7 +161,7 @@ Acked entries are deleted from the streams, so they don't grow without bound. Th
 
 `concurrency_key` + `concurrency_limit` cap how many running jobs share a key at once -- e.g. "no more than 3 concurrent calls to vendor X regardless of how many jobs are queued for it." This applies to every kind of dispatch: immediate, delayed, retries, batch flushes and workflow steps.
 
-A slot is taken when a worker starts the job, not when it's queued, and released when it finishes. A job that can't get a slot is parked in a first-in, first-out line for its key and handed the next slot that frees, so it neither fails nor loses its place to later arrivals. Slots held by a crashed worker expire after `concurrency_lease_seconds`; running jobs keep theirs renewed by the heartbeat.
+A slot is taken when a worker starts the job, not when it's queued, and released when it finishes. A job that can't get a slot is parked in a line for its key and handed a slot when one frees, so it doesn't fail. The line is ordered by priority, then arrival: a `high` job goes ahead of every waiting `normal` and `low` job, and jobs of the same priority keep their arrival order. Slots held by a crashed worker expire after `concurrency_lease_seconds`; running jobs keep theirs renewed by the heartbeat.
 
 #### Batch Jobs
 
@@ -456,6 +456,10 @@ def report_to_datadog(event):
 
 Worker(redis, jobs, on_job_finished=report_to_datadog)
 ```
+
+## Upgrading
+
+From 1.0.x: the concurrency waiting line changed from a list to a sorted set so it can order by priority. Stop every 1.0.x worker before starting a newer one. A 1.0.x worker that touches a converted line fails with `WRONGTYPE`. Jobs already waiting are kept: the new version converts each line in arrival order the first time it touches it.
 
 ## Roadmap
 

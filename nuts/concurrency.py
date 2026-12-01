@@ -5,6 +5,8 @@ from . import lua
 from . import dispatch
 
 WAITING_KEYS_SET = 'nuts|concurrency|waiting_keys'
+# Outside the nuts|concurrency| prefix so the admin scan of gate keys skips it.
+SEQ_KEY = 'nuts|concurrency_seq'
 
 
 def _now() -> float:
@@ -15,8 +17,9 @@ class ConcurrencyGate:
     '''
         Per-key concurrency limiting (e.g. max N in-flight items for a given
         vendor id or org id). Slots are taken when a job starts running, not
-        when it's queued. A job that can't get a slot is parked in a FIFO
-        list for its key and handed the next free slot.
+        when it's queued. A job that can't get a slot is parked in a line for
+        its key, ordered by priority and then arrival, and handed the next
+        free slot.
     '''
     redis: Redis
     key_prefix: str
@@ -38,7 +41,7 @@ class ConcurrencyGate:
             release() or pump() once a slot frees.
         '''
         return lua.concurrency_acquire(
-            self.redis, self.holders_key(key), self.waiting_key(key), WAITING_KEYS_SET, key,
+            self.redis, self.holders_key(key), self.waiting_key(key), WAITING_KEYS_SET, SEQ_KEY, key,
             holder, limit, lease_seconds, _now(), park_payload,
         )
 
@@ -57,7 +60,7 @@ class ConcurrencyGate:
 
     def _pump(self, key: str, release_holder: Union[str, None], lease_seconds: int) -> int:
         return lua.concurrency_pump(
-            self.redis, self.holders_key(key), self.waiting_key(key), WAITING_KEYS_SET,
+            self.redis, self.holders_key(key), self.waiting_key(key), WAITING_KEYS_SET, SEQ_KEY,
             [dispatch.stream_key(p) for p in dispatch.PRIORITIES], key,
             release_holder, lease_seconds, _now(),
         )

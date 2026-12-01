@@ -40,11 +40,35 @@ end
 return 0
 """
 
-# KEYS: holders zset, waiting list, waiting-keys set
+# The waiting line is a sorted set: higher priority first, then arrival order.
+# Lines written by nuts 1.0.0 were plain lists in arrival order; they are
+# converted the first time a script touches them.
+_WAITING_LINE = """
+local RANK = {high = 0, normal = 1, low = 2}
+
+-- Formatted as an integer string: Lua would print a large number as 1e+12.
+local function line_score(raw, seq_key)
+    local rank = RANK[cjson.decode(raw).priority] or 1
+    return string.format('%.0f', rank * 1e12 + redis.call('INCR', seq_key))
+end
+
+local function upgrade_line(line_key, seq_key)
+    if redis.call('TYPE', line_key).ok ~= 'list' then
+        return
+    end
+    local old = redis.call('LRANGE', line_key, 0, -1)
+    redis.call('DEL', line_key)
+    for _, raw in ipairs(old) do
+        redis.call('ZADD', line_key, line_score(raw, seq_key), raw)
+    end
+end
+"""
+
+# KEYS: holders zset, waiting line, waiting-keys set, sequence counter
 # ARGV: holder, limit, lease expiry, now, payload to park ('' = don't park), gate name
 # A holder that already has a slot (e.g. one handed to it by _CONCURRENCY_PUMP)
 # is re-admitted, so a hand-off is never lost to a fresh arrival.
-_CONCURRENCY_ACQUIRE = """
+_CONCURRENCY_ACQUIRE = _WAITING_LINE + """
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[4])
 if redis.call('ZSCORE', KEYS[1], ARGV[1]) then
     redis.call('ZADD', KEYS[1], ARGV[3], ARGV[1])
@@ -55,25 +79,27 @@ if redis.call('ZCARD', KEYS[1]) < tonumber(ARGV[2]) then
     return 1
 end
 if ARGV[5] ~= '' then
-    redis.call('RPUSH', KEYS[2], ARGV[5])
+    upgrade_line(KEYS[2], KEYS[4])
+    redis.call('ZADD', KEYS[2], 'NX', line_score(ARGV[5], KEYS[4]), ARGV[5])
     redis.call('SADD', KEYS[3], ARGV[6])
 end
 return 0
 """
 
-# KEYS: holders zset, waiting list, waiting-keys set, high stream, normal stream, low stream
+# KEYS: holders zset, waiting line, waiting-keys set, high stream, normal stream, low stream, sequence counter
 # ARGV: holder to release ('' = none), now, lease expiry, gate name
-# Releases a slot, then hands free slots to waiters in FIFO order: the waiter
+# Releases a slot, then hands free slots to the front of the line: the waiter
 # is admitted as a holder and pushed back onto its priority stream.
-_CONCURRENCY_PUMP = """
+_CONCURRENCY_PUMP = _WAITING_LINE + """
 if ARGV[1] ~= '' then
     redis.call('ZREM', KEYS[1], ARGV[1])
 end
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[2])
+upgrade_line(KEYS[2], KEYS[7])
 local streams = {high = KEYS[4], normal = KEYS[5], low = KEYS[6]}
 local moved = 0
 while true do
-    local head = redis.call('LINDEX', KEYS[2], 0)
+    local head = redis.call('ZRANGE', KEYS[2], 0, 0)[1]
     if not head then
         redis.call('SREM', KEYS[3], ARGV[4])
         break
@@ -82,7 +108,7 @@ while true do
     if redis.call('ZCARD', KEYS[1]) >= tonumber(doc.concurrency_limit or 1) then
         break
     end
-    redis.call('LPOP', KEYS[2])
+    redis.call('ZREM', KEYS[2], head)
     redis.call('ZADD', KEYS[1], ARGV[3], doc.dispatch_id)
     redis.call('XADD', streams[doc.priority] or KEYS[5], '*', 'data', head)
     moved = moved + 1
@@ -161,6 +187,7 @@ def concurrency_acquire(
     holders_key: str,
     waiting_key: str,
     waiting_set_key: str,
+    seq_key: str,
     gate_name: str,
     holder: str,
     limit: int,
@@ -170,7 +197,7 @@ def concurrency_acquire(
 ) -> bool:
     result = _run(
         redis, _CONCURRENCY_ACQUIRE,
-        [holders_key, waiting_key, waiting_set_key],
+        [holders_key, waiting_key, waiting_set_key, seq_key],
         [holder, str(limit), str(now + lease_seconds), str(now), park_payload or '', gate_name],
     )
     return bool(result)
@@ -181,6 +208,7 @@ def concurrency_pump(
     holders_key: str,
     waiting_key: str,
     waiting_set_key: str,
+    seq_key: str,
     stream_keys: list[str],
     gate_name: str,
     release_holder: Union[str, None],
@@ -189,7 +217,7 @@ def concurrency_pump(
 ) -> int:
     return int(_run(
         redis, _CONCURRENCY_PUMP,
-        [holders_key, waiting_key, waiting_set_key, *stream_keys],
+        [holders_key, waiting_key, waiting_set_key, *stream_keys, seq_key],
         [release_holder or '', str(now), str(now + lease_seconds), gate_name],
     ))
 

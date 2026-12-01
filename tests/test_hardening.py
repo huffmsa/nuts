@@ -6,6 +6,7 @@ from nuts.worker import Worker, RetryPolicy
 from nuts.job import NutsJob
 from nuts.queue import WorkQueue
 from nuts import dispatch
+from nuts.concurrency import WAITING_KEYS_SET
 from nuts import instance as inst
 
 
@@ -62,7 +63,7 @@ def test_immediate_publish_respects_concurrency_limit(redis):
     w1.consume_one()
     assert ran == [1, 2]
     assert redis.zcard(w1.concurrency.holders_key('partner-api')) == 0
-    assert redis.llen(w1.concurrency.waiting_key('partner-api')) == 0
+    assert redis.zcard(w1.concurrency.waiting_key('partner-api')) == 0
 
 
 def test_parked_jobs_get_slots_in_arrival_order(redis):
@@ -80,6 +81,39 @@ def test_parked_jobs_get_slots_in_arrival_order(redis):
     worker.concurrency.release('k', 'blocker')
     drain(worker, ticks=8)
     assert ran == [0, 1, 2, 3]
+
+
+def test_parked_jobs_get_slots_by_priority_then_arrival(redis):
+    ran = []
+    mod = make_job('Gated', lambda job, n, **kw: (ran.append(n), setattr(job, 'success', True)))
+    worker = Worker(redis, [mod])
+    q = WorkQueue(redis)
+    worker.concurrency.acquire('k', 'blocker', limit=1, lease_seconds=60)
+    for n, priority in enumerate(['low', 'low', 'normal', 'high', 'low', 'high']):
+        q.publish('Gated', {'n': n}, priority=priority, concurrency_key='k', concurrency_limit=1)
+        drain(worker, ticks=2)
+    assert ran == []
+
+    worker.concurrency.release('k', 'blocker')
+    drain(worker, ticks=12)
+    assert ran == [3, 5, 2, 0, 1, 4]
+
+
+def test_line_parked_by_1_0_0_is_converted_in_order(redis):
+    ran = []
+    mod = make_job('Gated', lambda job, n, **kw: (ran.append(n), setattr(job, 'success', True)))
+    worker = Worker(redis, [mod])
+    worker.concurrency.acquire('k', 'blocker', limit=1, lease_seconds=60)
+    legacy = [
+        dispatch.build_payload('Gated', {'n': n}, priority=priority, concurrency_key='k', concurrency_limit=1)
+        for n, priority in enumerate(['low', 'high', 'normal'])
+    ]
+    redis.rpush(worker.concurrency.waiting_key('k'), *[json.dumps(p) for p in legacy])
+    redis.sadd(WAITING_KEYS_SET, 'k')
+
+    worker.concurrency.release('k', 'blocker')
+    drain(worker, ticks=8)
+    assert ran == [1, 2, 0]
 
 
 def test_expired_slot_is_handed_to_waiter_by_leader(redis):

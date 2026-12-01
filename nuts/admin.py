@@ -145,7 +145,7 @@ def parked(redis: Redis, limit: int = 100) -> list[dict]:
     rows = []
     for raw_key in sorted(redis.smembers(WAITING_KEYS_SET)):
         key = _text(raw_key)
-        for raw in redis.lrange(f'{CONCURRENCY_WAITING_PREFIX}{key}', 0, limit - 1):
+        for raw in redis.zrange(f'{CONCURRENCY_WAITING_PREFIX}{key}', 0, limit - 1):
             rows.append(dict(json.loads(raw), waiting_on=key))
     return rows[:limit]
 
@@ -341,7 +341,7 @@ def concurrency(redis: Redis) -> list[dict]:
             continue
         if name.startswith(CONCURRENCY_WAITING_PREFIX):
             key = name[len(CONCURRENCY_WAITING_PREFIX):]
-            keys.setdefault(key, {'key': key, 'holders': [], 'waiting': 0})['waiting'] = redis.llen(name)
+            keys.setdefault(key, {'key': key, 'holders': [], 'waiting': 0})['waiting'] = redis.zcard(name)
         else:
             key = name[len(CONCURRENCY_PREFIX):]
             row = keys.setdefault(key, {'key': key, 'holders': [], 'waiting': 0})
